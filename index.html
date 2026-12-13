@@ -1,0 +1,634 @@
+
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#000000">
+<title>Smiley AI</title>
+
+<style>
+*{
+ box-sizing:border-box;
+ margin:0;
+ padding:0;
+}
+
+body{
+ background:#000;
+ color:white;
+ height:100dvh;
+ overflow:hidden;
+ font-family:Arial,sans-serif;
+ display:flex;
+ flex-direction:column;
+ align-items:center;
+ justify-content:center;
+}
+
+/* YEUX */
+#face{
+ position:absolute;
+ top:3%;
+ left:0;
+ width:100%;
+ height:88%;
+ display:block;
+ touch-action:manipulation;
+}
+
+/* MICROPHONE */
+.controls{
+ position:absolute;
+ bottom:28px;
+ display:flex;
+ align-items:center;
+ justify-content:center;
+}
+
+#mic{
+ position:relative;
+ width:76px;
+ height:76px;
+ border-radius:50%;
+ border:0;
+ background:#fff;
+ display:flex;
+ justify-content:center;
+ align-items:center;
+ cursor:pointer;
+ -webkit-tap-highlight-color:transparent;
+ box-shadow:0 0 20px #ffffff22;
+ overflow:hidden;
+}
+
+#mic img{
+ width:36px;
+ height:36px;
+ object-fit:contain;
+}
+
+#mic::after{
+ content:"";
+ position:absolute;
+ width:48px;
+ height:4px;
+ background:#111;
+ border-radius:5px;
+ transform:rotate(-45deg);
+}
+
+#mic.active{
+ background:#fff;
+ box-shadow:0 0 28px #287aff99;
+}
+
+#mic.active::after{
+ display:none;
+}
+
+/* PARAMÈTRES */
+#settings{
+ position:absolute;
+ top:15px;
+ right:15px;
+ background:#111;
+ border:1px solid #292929;
+ color:#888;
+ border-radius:50%;
+ width:28px;
+ height:28px;
+ font-size:13px;
+ display:flex;
+ justify-content:center;
+ align-items:center;
+ z-index:2;
+}
+
+/* PANNEAU */
+#panel{
+ display:none;
+ position:absolute;
+ inset:0;
+ background:#000e;
+ z-index:5;
+ align-items:center;
+ justify-content:center;
+ padding:25px;
+}
+
+#panel.open{
+ display:flex;
+}
+
+.dialog{
+ width:100%;
+ max-width:360px;
+ background:#151515;
+ border:1px solid #333;
+ border-radius:20px;
+ padding:23px;
+}
+
+.dialog h2{
+ margin-bottom:18px;
+}
+
+.dialog input{
+ width:100%;
+ padding:14px;
+ border-radius:10px;
+ border:1px solid #444;
+ background:#080808;
+ color:white;
+ margin:12px 0;
+ outline:none;
+}
+
+.dialog button{
+ padding:12px;
+ border:0;
+ border-radius:10px;
+ background:#1654ff;
+ color:white;
+ width:100%;
+ margin-top:8px;
+}
+
+.dialog p{
+ color:#888;
+ font-size:12px;
+ line-height:1.5;
+ margin-top:10px;
+}
+
+#close{
+ background:#292929;
+}
+</style>
+</head>
+
+<body>
+
+<button id="settings">⚙</button>
+
+<canvas id="face"></canvas>
+
+<div class="controls">
+ <button id="mic" aria-label="Activer ou couper le microphone">
+  <img src="https://i.ibb.co/Z6HmrSVh/IMG-6530.png" alt="Microphone">
+ </button>
+</div>
+
+<div id="panel">
+ <div class="dialog">
+  <h2>⚙ Smiley Settings</h2>
+  <label>OpenAI API Key</label>
+  <input id="apiKey" type="password" placeholder="sk-...">
+  <button id="save">Enregistrer</button>
+  <button id="close">Fermer</button>
+  <p>Ta clé est conservée dans la session de ton navigateur. Ne publie jamais une clé API dans un site public.</p>
+ </div>
+</div>
+
+<script>
+/* CONFIGURATION */
+
+const API = "https://api.openai.com/v1";
+
+let apiKey = sessionStorage.getItem("smiley_key") || "";
+let history = [];
+
+let mood = "neutral";
+let recording = false;
+let busy = false;
+let recorder = null;
+let audioChunks = [];
+let audioPlayer = null;
+let lastActivity = Date.now();
+let tapTimes = [];
+
+/* ELEMENTS */
+
+const canvas = document.getElementById("face");
+const ctx = canvas.getContext("2d");
+const mic = document.getElementById("mic");
+const panel = document.getElementById("panel");
+
+/* FACE ENGINE */
+
+let W,H;
+let gazeX=0,gazeY=0;
+let targetX=0,targetY=0;
+let blink=1;
+let blinkTarget=1;
+let nextBlink=0;
+
+function resize(){
+ W=canvas.width=window.innerWidth*devicePixelRatio;
+ H=canvas.height=window.innerHeight*.88*devicePixelRatio;
+}
+
+window.addEventListener("resize",resize);
+resize();
+
+function emotionEyes(){
+ const expressions={
+  neutral:[1,1],
+  happy:[0.78,0.78],
+  listening:[1.08,1.08],
+  thinking:[0.75,1],
+  worried:[0.75,0.75],
+  surprised:[1.3,1.3],
+  sad:[0.75,0.75],
+  sleepy:[0.25,0.25],
+  crying:[0.85,0.85]
+ };
+
+ return expressions[mood] || [1,1];
+}
+
+function drawEye(x,y,scale,side){
+ const radius=64*devicePixelRatio;
+ const dots=18;
+ const [eyeScale]=emotionEyes();
+
+ ctx.save();
+ ctx.translate(x,y);
+ ctx.scale(1,scale*eyeScale);
+
+ // Lueur bleue
+ const glow=ctx.createRadialGradient(0,0,10,0,0,radius*2.5);
+ glow.addColorStop(0,"#126cff");
+ glow.addColorStop(1,"transparent");
+
+ ctx.fillStyle=glow;
+ ctx.beginPath();
+ ctx.ellipse(0,0,radius*2.5,radius*2,0,0,Math.PI*2);
+ ctx.fill();
+
+ // Forme de l'œil
+ ctx.fillStyle="#071b42";
+ ctx.shadowColor="#167aff";
+ ctx.shadowBlur=35*devicePixelRatio;
+ ctx.beginPath();
+ ctx.ellipse(0,0,radius*1.8,radius*1.45,0,0,Math.PI*2);
+ ctx.fill();
+
+ ctx.shadowBlur=0;
+
+ // Points bleus
+ for(let row=-dots;row<=dots;row++){
+  for(let col=-dots;col<=dots;col++){
+   const px=col*7*devicePixelRatio;
+   const py=row*7*devicePixelRatio;
+
+   if((px/(radius*1.8))**2+(py/(radius*1.45))**2>1)continue;
+
+   const brightness=0.35+((row*col+row+col+100)%5)*0.035;
+
+   ctx.fillStyle=`rgba(35,135,255,${brightness})`;
+   ctx.fillRect(
+    px,
+    py,
+    3*devicePixelRatio,
+    3*devicePixelRatio
+   );
+  }
+ }
+
+ // Pupille blanche
+ const px=gazeX*18*devicePixelRatio;
+ const py=gazeY*15*devicePixelRatio;
+
+ ctx.shadowColor="#ffffff";
+ ctx.shadowBlur=22*devicePixelRatio;
+ ctx.fillStyle="#ffffff";
+ ctx.beginPath();
+ ctx.arc(px,py,12*devicePixelRatio,0,Math.PI*2);
+ ctx.fill();
+
+ ctx.restore();
+}
+
+function drawFace(){
+ ctx.clearRect(0,0,W,H);
+
+ gazeX+=(targetX-gazeX)*.12;
+ gazeY+=(targetY-gazeY)*.12;
+
+ if(Date.now()>nextBlink){
+  blinkTarget=0.08;
+  setTimeout(()=>blinkTarget=1,130);
+  nextBlink=Date.now()+2500+Math.random()*3500;
+ }
+
+ blink+=(blinkTarget-blink)*.25;
+
+ const centerX=W/2;
+ const centerY=H*.47;
+
+ const spacing=Math.min(W*.25,175*devicePixelRatio);
+
+ drawEye(centerX-spacing,centerY,blink,-1);
+ drawEye(centerX+spacing,centerY,blink,1);
+
+ requestAnimationFrame(drawFace);
+}
+
+drawFace();
+
+/* EMOTIONS */
+
+function setMood(value){
+ mood=value;
+ lastActivity=Date.now();
+}
+
+// Les messages d'état sont volontairement supprimés.
+function setStatus(text){}
+
+function sleepCheck(){
+ if(Date.now()-lastActivity>60000 && !busy && !recording){
+  setMood("sleepy");
+ }
+}
+
+setInterval(sleepCheck,3000);
+
+/* TOUCH AND GAZE */
+
+function moveEyes(e){
+ const x=e.clientX/window.innerWidth;
+ const y=e.clientY/window.innerHeight;
+
+ targetX=(x-.5)*2;
+ targetY=(y-.5)*2;
+
+ if(mood==="sleepy"){
+  setMood("neutral");
+ }
+
+ lastActivity=Date.now();
+}
+
+document.addEventListener("pointermove",moveEyes);
+
+canvas.addEventListener("click",()=>{
+ const now=Date.now();
+
+ tapTimes.push(now);
+ tapTimes=tapTimes.filter(t=>now-t<2000);
+
+ if(tapTimes.length>=5){
+  setMood("crying");
+
+  setTimeout(()=>setMood("neutral"),4000);
+
+  tapTimes=[];
+ }else if(mood==="sleepy"){
+  setMood("neutral");
+ }
+});
+
+/* OPENAI API */
+
+async function openAI(endpoint,options){
+ const response=await fetch(API+endpoint,{
+  ...options,
+  headers:{
+   Authorization:"Bearer "+apiKey,
+   ...options.headers
+  }
+ });
+
+ if(!response.ok){
+  const error=await response.json().catch(()=>({}));
+  throw new Error(error.error?.message || "Erreur API "+response.status);
+ }
+
+ return response;
+}
+
+/* RECORD AUDIO */
+
+async function startRecording(){
+ if(busy)return;
+
+ if(!apiKey){
+  panel.classList.add("open");
+  return;
+ }
+
+ try{
+  const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+
+  audioChunks=[];
+
+  const types=[
+   "audio/webm;codecs=opus",
+   "audio/mp4",
+   "audio/webm"
+  ];
+
+  const mime=types.find(t=>MediaRecorder.isTypeSupported(t));
+
+  recorder=new MediaRecorder(stream,mime?{mimeType:mime}:{});
+
+  recorder.ondataavailable=e=>{
+   if(e.data.size>0)audioChunks.push(e.data);
+  };
+
+  recorder.onstop=async()=>{
+   stream.getTracks().forEach(t=>t.stop());
+   mic.classList.remove("active");
+
+   if(audioChunks.length){
+    const blob=new Blob(audioChunks,{type:recorder.mimeType});
+    await processAudio(blob);
+   }
+  };
+
+  recorder.start();
+  recording=true;
+
+  mic.classList.add("active");
+  setMood("listening");
+
+ }catch(e){
+  mic.classList.remove("active");
+  alert("Autorise l'accès au microphone dans Safari.");
+ }
+}
+
+function stopRecording(){
+ if(!recording || !recorder)return;
+
+ recording=false;
+ setMood("thinking");
+ recorder.stop();
+}
+
+/* MICRO ACTIVÉ / COUPÉ */
+
+mic.onclick=()=>{
+ if(recording){
+  stopRecording();
+ }else{
+  if(audioPlayer){
+   audioPlayer.pause();
+   audioPlayer=null;
+  }
+
+  startRecording();
+ }
+};
+
+/* TRANSCRIPTION */
+
+async function processAudio(blob){
+ busy=true;
+
+ try{
+  setMood("thinking");
+
+  const form=new FormData();
+  const extension=blob.type.includes("mp4")?"mp4":"webm";
+
+  form.append("file",blob,"recording."+extension);
+  form.append("model","gpt-4o-mini-transcribe");
+
+  const response=await openAI("/audio/transcriptions",{
+   method:"POST",
+   body:form
+  });
+
+  const data=await response.json();
+
+  if(!data.text?.trim()){
+   throw new Error("Aucune parole reconnue.");
+  }
+
+  await askSmiley(data.text);
+
+ }catch(e){
+  setMood("worried");
+  console.error(e);
+ }finally{
+  busy=false;
+ }
+}
+
+/* AI BRAIN */
+
+async function askSmiley(text){
+ try{
+  setMood("thinking");
+
+  history.push({role:"user",content:text});
+
+  const messages=[
+   {
+    role:"system",
+    content:`Tu es Smiley, un assistant IA vivant, sympathique,
+    intelligent et naturel. Tu parles en français par défaut.
+    Tu peux aussi parler d'autres langues.
+    Réponds oralement de façon naturelle, claire et concise.
+    Tu as des émotions et tu peux montrer de l'empathie.`
+   },
+   ...history.slice(-8)
+  ];
+
+  const response=await openAI("/chat/completions",{
+   method:"POST",
+   headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({
+    model:"gpt-4o-mini",
+    messages,
+    max_tokens:500
+   })
+  });
+
+  const data=await response.json();
+  const reply=data.choices[0].message.content;
+
+  history.push({role:"assistant",content:reply});
+
+  if(history.length>10){
+   history=history.slice(-10);
+  }
+
+  await speak(reply);
+
+ }catch(e){
+  setMood("worried");
+  console.error(e);
+ }
+}
+
+/* VOICE ENGINE */
+
+async function speak(text){
+ try{
+  setMood("happy");
+
+  const response=await openAI("/audio/speech",{
+   method:"POST",
+   headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({
+    model:"gpt-4o-mini-tts",
+    voice:"alloy",
+    input:text,
+    instructions:"Speak naturally and warmly in French."
+   })
+  });
+
+  const audioBlob=await response.blob();
+
+  if(audioPlayer){
+   audioPlayer.pause();
+  }
+
+  audioPlayer=new Audio(URL.createObjectURL(audioBlob));
+
+  audioPlayer.onended=()=>{
+   setMood("neutral");
+  };
+
+  await audioPlayer.play();
+
+ }catch(e){
+  setMood("worried");
+  console.error(e);
+ }
+}
+
+/* SETTINGS */
+
+document.getElementById("settings").onclick=()=>{
+ document.getElementById("apiKey").value=apiKey;
+ panel.classList.add("open");
+};
+
+document.getElementById("close").onclick=()=>{
+ panel.classList.remove("open");
+};
+
+document.getElementById("save").onclick=()=>{
+ const key=document.getElementById("apiKey").value.trim();
+
+ if(!key){
+  alert("Entre ta clé API.");
+  return;
+ }
+
+ apiKey=key;
+ sessionStorage.setItem("smiley_key",key);
+
+ panel.classList.remove("open");
+ setMood("happy");
+};
+
+</script>
+</body>
+</html>
